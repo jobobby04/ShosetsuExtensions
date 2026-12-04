@@ -1,4 +1,4 @@
--- {"id":1308639966,"ver":"1.1.0","libVer":"1.1.0","author":"Jobobby04"}
+-- {"id":1308639966,"ver":"1.1.1","libVer":"1.1.0","author":"Jobobby04"}
 
 local baseURL = "https://archiveofourown.org"
 local settings = {}
@@ -69,6 +69,7 @@ local FID_B_EXC_CAT_FF = 39
 local FID_B_EXC_CAT_MULTI = 40
 local FID_B_EXC_CAT_OTHER = 41
 local FID_B_EXC_OTHER_TAGS = 42
+local FID_B_REVERSE = 43
 
 -- Crossovers is a 3-way radio on the browse form (include / exclude / only)
 local B_CROSSOVER_CHOICES = { "Include crossovers", "Exclude crossovers", "Show only crossovers" }
@@ -644,7 +645,7 @@ local function searchByUrlHowInfo()
 	return NovelInfo {
 		title = "How to use Search by URL",
 		link = "how/searchByUrl",
-		description = "Paste any archiveofourown.org URL to add it.\n\nWork: https://archiveofourown.org/works/12345678\nSeries: https://archiveofourown.org/series/12345678\nWorks listing: https://archiveofourown.org/works\nAuthor: https://archiveofourown.org/users/someauthor\nAuthor pseud: https://archiveofourown.org/users/someauthor/pseuds/somepseud"
+		description = "Paste any archiveofourown.org URL to add it.\n\nWork: https://archiveofourown.org/works/12345678\nSeries: https://archiveofourown.org/series/12345678\nWorks listing: https://archiveofourown.org/works\nTag: https://archiveofourown.org/tags/sometag\nAuthor: https://archiveofourown.org/users/someauthor\nAuthor pseud: https://archiveofourown.org/users/someauthor/pseuds/somepseud"
 	}
 end
 
@@ -1021,13 +1022,71 @@ local function fetchMediumFandoms(mediumSlug)
 	return fandoms
 end
 
+--- Reads the total page count from a listing's pagination (the highest page link).
+--- @param document Document
+--- @return integer
+local function getPageCount(document)
+	local pagination = document:selectFirst("ol.pagination")
+	if pagination == nil then
+		return 1
+	end
+	local maxPage = 1
+	local links = pagination:select("a[href*='page=']")
+	for i = 0, links:size() - 1 do
+		local page = links:get(i):attr("href"):match("page=(%d+)")
+		if page ~= nil then
+			local n = tonumber(page)
+			if n > maxPage then
+				maxPage = n
+			end
+		end
+	end
+	return maxPage
+end
+
 --- Fetches a paginated works listing and parses its story cards.
 --- @param url string @full works listing URL (no page param)
 --- @param page integer @1-based page
+--- @param reverse boolean|nil @browse from the last page backwards
 --- @return NovelInfo[]
-local function browseWorks(url, page)
+local function browseWorks(url, page, reverse)
 	local document = ClientGetDocument(addPage(removePage(url), page))
+	if reverse then
+		local actualPage = getPageCount(document) - page + 1
+		if actualPage ~= page then
+			document = ClientGetDocument(addPage(removePage(url), actualPage))
+		end
+	end
 	return parseListing(document)
+end
+
+--- Resolves a bare tag URL (/tags/<slug>) to its works, assuming /works and falling back
+--- to the bare tag page (which /works redirects to for tags without a /works suburl).
+--- @param tagSlug string
+--- @param page integer @1-based page
+--- @param reverse boolean|nil @browse from the last page backwards
+--- @return NovelInfo[]
+local function browseTagWorks(tagSlug, page, reverse)
+	local worksUrl = expandURL("/tags/" .. tagSlug .. "/works")
+	local bareUrl = expandURL("/tags/" .. tagSlug)
+	local document = ClientGetDocument(addPage(removePage(worksUrl), page))
+	local works = document:select(".work > li")
+	local bareTag = works:size() == 0
+	if bareTag then
+		-- the /works redirect drops the page param, so re-fetch the bare tag page
+		document = ClientGetDocument(addPage(removePage(bareUrl), page))
+		works = document:select("ul.index.group > li.work.blurb")
+	end
+	if reverse then
+		local actualPage = getPageCount(document) - page + 1
+		if actualPage ~= page then
+			document = ClientGetDocument(addPage(removePage(bareTag and bareUrl or worksUrl), actualPage))
+			works = document:select(bareTag and "ul.index.group > li.work.blurb" or ".work > li")
+		end
+	end
+	return map(works, function(v)
+		return parseBrowseNovel(v)
+	end)
 end
 
 --- Validates that a string is a non-negative integer, raises an error if not.
@@ -1114,6 +1173,7 @@ local function browseFilters()
 			}),
 			TextFilter(FID_B_QUERY, "Search within results"),
 			DropdownFilter(FID_B_LANGUAGE, "Language", B_LANGUAGE_CHOICES),
+			SwitchFilter(FID_B_REVERSE, "Reverse pages"),
 		}),
 	}
 end
@@ -1121,12 +1181,15 @@ end
 --- Applies browse-page filters to a URL.
 --- @param data table @filter values
 --- @param baseUrl string
+--- @param skipDefaults boolean|nil @when true, only add params for non-default values
 --- @return string
-local function applyBrowseFilters(data, baseUrl)
+local function applyBrowseFilters(data, baseUrl, skipDefaults)
 	local params = {}
 
 	local sortCol = data[FID_B_SORT] or 0
-	table.insert(params, "work_search[sort_column]=" .. B_SORT_COLUMN_VALUES[sortCol + 1])
+	if not skipDefaults or sortCol > 0 then
+		table.insert(params, "work_search[sort_column]=" .. B_SORT_COLUMN_VALUES[sortCol + 1])
+	end
 
 	-- Include tags. Array params are only sent when at least one is set; the
 	-- "other tags" text field is always sent (empty when unset), like AO3.
@@ -1145,7 +1208,9 @@ local function applyBrowseFilters(data, baseUrl)
 		end
 	end
 	local incOther = data[FID_B_INC_OTHER_TAGS]
-	table.insert(params, "work_search[other_tag_names]=" .. (incOther and incOther ~= "" and urlEncode(incOther) or ""))
+	if not skipDefaults or (incOther and incOther ~= "") then
+		table.insert(params, "work_search[other_tag_names]=" .. (incOther and incOther ~= "" and urlEncode(incOther) or ""))
+	end
 
 	-- Exclude tags
 	for fid, ao3Id in pairs(B_EXC_RATING_IDS) do
@@ -1164,33 +1229,54 @@ local function applyBrowseFilters(data, baseUrl)
 		end
 	end
 	local excOther = data[FID_B_EXC_OTHER_TAGS]
-	table.insert(params, "work_search[excluded_tag_names]=" .. (excOther and excOther ~= "" and urlEncode(excOther) or ""))
+	if not skipDefaults or (excOther and excOther ~= "") then
+		table.insert(params, "work_search[excluded_tag_names]=" .. (excOther and excOther ~= "" and urlEncode(excOther) or ""))
+	end
 
 	-- More options
 	local crossover = data[FID_B_CROSSOVER] or 0
-	table.insert(params, "work_search[crossover]=" .. B_CROSSOVER_VALUES[crossover + 1])
+	if not skipDefaults or crossover > 0 then
+		table.insert(params, "work_search[crossover]=" .. B_CROSSOVER_VALUES[crossover + 1])
+	end
 
 	local complete = data[FID_B_COMPLETE]
-	table.insert(params, "work_search[complete]=" .. (complete and complete > 0 and COMPLETE_VALUES[complete + 1] or ""))
+	if not skipDefaults or (complete and complete > 0) then
+		table.insert(params, "work_search[complete]=" .. (complete and complete > 0 and COMPLETE_VALUES[complete + 1] or ""))
+	end
 
 	local wFrom = data[FID_B_WORDS_FROM]
-	table.insert(params, "work_search[words_from]=" .. (wFrom and wFrom ~= "" and tostring(validateNonNegInt(wFrom, "Word Count Min")) or ""))
+	if wFrom and wFrom ~= "" then
+		table.insert(params, "work_search[words_from]=" .. tostring(validateNonNegInt(wFrom, "Word Count Min")))
+	end
 
 	local wTo = data[FID_B_WORDS_TO]
-	table.insert(params, "work_search[words_to]=" .. (wTo and wTo ~= "" and tostring(validateNonNegInt(wTo, "Word Count Max")) or ""))
+	if wTo and wTo ~= "" then
+		table.insert(params, "work_search[words_to]=" .. tostring(validateNonNegInt(wTo, "Word Count Max")))
+	end
 
 	local dFrom = data[FID_B_DATE_FROM]
-	table.insert(params, "work_search[date_from]=" .. (dFrom and dFrom ~= "" and urlEncode(dFrom) or ""))
+	if dFrom and dFrom ~= "" then
+		table.insert(params, "work_search[date_from]=" .. urlEncode(dFrom))
+	end
 
 	local dTo = data[FID_B_DATE_TO]
-	table.insert(params, "work_search[date_to]=" .. (dTo and dTo ~= "" and urlEncode(dTo) or ""))
+	if dTo and dTo ~= "" then
+		table.insert(params, "work_search[date_to]=" .. urlEncode(dTo))
+	end
 
 	local query = data[FID_B_QUERY]
-	table.insert(params, "work_search[query]=" .. (query and query ~= "" and urlEncode(query) or ""))
+	if query and query ~= "" then
+		table.insert(params, "work_search[query]=" .. urlEncode(query))
+	end
 
 	local lang = data[FID_B_LANGUAGE] or 0
-	table.insert(params, "work_search[language_id]=" .. B_LANGUAGE_VALUES[lang + 1])
+	if not skipDefaults or lang > 0 then
+		table.insert(params, "work_search[language_id]=" .. B_LANGUAGE_VALUES[lang + 1])
+	end
 
+	if #params == 0 then
+		return baseUrl
+	end
 	return appendParams(baseUrl, params)
 end
 
@@ -1353,7 +1439,7 @@ end
 --- @param url string
 --- @param page integer @1-based page
 --- @return NovelInfo[]|nil @nil when the input is not a recognizable URL
-local function resolveUrl(url, page)
+local function resolveUrl(url, page, reverse)
 	-- handler URL to a specific work
 	if page == 1 and shrinkURL(url):match("/works/%d+") then
 		local novelUrl = url:gsub("/chapters.*$", ""):gsub("/$", "")
@@ -1369,15 +1455,21 @@ local function resolveUrl(url, page)
 	-- handle author/pseud URLs: /users/X[/works] or /users/X/pseuds/Y[/works]
 	local worksUrl = authorWorksUrl(url)
 	if worksUrl ~= nil then
-		return browseWorks(expandURL(worksUrl), page)
+		return browseWorks(expandURL(worksUrl), page, reverse)
 	end
 
 	-- handle /works and /tags/.+/works listings
 	if shrinkURL(url):match("/works") then
-		local newUrl = addPage(removePage(url), page)
-		local document = ClientGetDocument(newUrl)
+		return browseWorks(url, page, reverse)
+	end
 
-		return parseListing(document)
+	-- handle bare tag URLs (/tags/<slug>)
+	local tagSlug = url:match("^https?://archiveofourown%.org/tags/([^/]+)/?$")
+	if tagSlug == nil then
+		tagSlug = url:match("^/tags/([^/]+)/?$")
+	end
+	if tagSlug ~= nil then
+		return browseTagWorks(tagSlug, page, reverse)
 	end
 
 	-- handle /series listings
@@ -1404,7 +1496,14 @@ local function searchByUrlSearch(data)
 	local page = data[PAGE]
 	local url = data[QUERY]:gsub('^%s*(.-)%s*$', '%1')
 
-	local result = resolveUrl(url, page)
+	-- apply browse filters to works listings (only non-default values,
+	-- so existing query params in the URL are preserved)
+	local path = url:match("^(.-)[?]") or url
+	if shrinkURL(path):match("/works$") then
+		url = applyBrowseFilters(data, url, true)
+	end
+
+	local result = resolveUrl(url, page, data[FID_B_REVERSE])
 	if result ~= nil then
 		return result
 	end
@@ -1443,6 +1542,7 @@ local function searchByUrlItem()
 		isIncrementing = true,
 		func = infoFunc(searchByUrlHowInfo),
 		search = searchByUrlSearch,
+		searchFilters = browseFilters(),
 		searchIsIncrementing = true,
 	}
 end
@@ -1454,11 +1554,11 @@ local function latestItem()
 		link = "latest",
 		isIncrementing = true,
 		func = function(data)
-			return browseWorks(expandURL("/works"), data[PAGE])
+			return browseWorks(expandURL("/works"), data[PAGE], data[FID_B_REVERSE])
 		end,
 		search = function(data)
 			local newUrl = applyBrowseFilters(data, expandURL("/works"))
-			return browseWorks(newUrl, data[PAGE])
+			return browseWorks(newUrl, data[PAGE], data[FID_B_REVERSE])
 		end,
 		searchFilters = browseFilters(),
 	}
@@ -1486,11 +1586,11 @@ local function fandomItem(mediumSlug, fandomSlug, count)
 		link = "fandom@" .. mediumSlug .. "@@" .. fandomSlug,
 		isIncrementing = true,
 		func = function(data)
-			return browseWorks(expandURL("/tags/" .. fandomSlug .. "/works"), data[PAGE])
+			return browseWorks(expandURL("/tags/" .. fandomSlug .. "/works"), data[PAGE], data[FID_B_REVERSE])
 		end,
 		search = function(data)
 			local newUrl = applyBrowseFilters(data, expandURL("/tags/" .. fandomSlug .. "/works"))
-			return browseWorks(newUrl, data[PAGE])
+			return browseWorks(newUrl, data[PAGE], data[FID_B_REVERSE])
 		end,
 		searchFilters = browseFilters(),
 	}
@@ -1611,11 +1711,11 @@ local function tagItem(tagSlug)
 		link = "tag@" .. tagSlug,
 		isIncrementing = true,
 		func = function(data)
-			return browseWorks(expandURL("/tags/" .. tagSlug .. "/works"), data[PAGE])
+			return browseWorks(expandURL("/tags/" .. tagSlug .. "/works"), data[PAGE], data[FID_B_REVERSE])
 		end,
 		search = function(data)
 			local newUrl = applyBrowseFilters(data, expandURL("/tags/" .. tagSlug .. "/works"))
-			return browseWorks(newUrl, data[PAGE])
+			return browseWorks(newUrl, data[PAGE], data[FID_B_REVERSE])
 		end,
 		searchFilters = browseFilters(),
 	}

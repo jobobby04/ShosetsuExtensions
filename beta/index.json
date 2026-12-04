@@ -58,9 +58,9 @@
 			"fileName": "ArchiveOfOurOwn",
 			"imageURL": "https://jobobby04.github.io/ShosetsuExtensions/master/icons/ao3_icon.png",
 			"lang": "all",
-			"ver": "1.1.0",
+			"ver": "1.1.1",
 			"libVer": "1.1.0",
-			"md5": "0988227ab65244e2e84508b46a439e4b34bbb1cbf9027d2e41e05f257c136929",
+			"md5": "affbf2c7a6a2d74aa34af5d99eac9bf0f37c26f7fdddf8b52499e37bbf30e7c9",
 			"type": "LuaScript"
 		},
 		{
