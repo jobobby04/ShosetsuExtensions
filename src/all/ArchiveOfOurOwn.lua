@@ -1181,12 +1181,15 @@ end
 --- Applies browse-page filters to a URL.
 --- @param data table @filter values
 --- @param baseUrl string
+--- @param skipDefaults boolean|nil @when true, only add params for non-default values
 --- @return string
-local function applyBrowseFilters(data, baseUrl)
+local function applyBrowseFilters(data, baseUrl, skipDefaults)
 	local params = {}
 
 	local sortCol = data[FID_B_SORT] or 0
-	table.insert(params, "work_search[sort_column]=" .. B_SORT_COLUMN_VALUES[sortCol + 1])
+	if not skipDefaults or sortCol > 0 then
+		table.insert(params, "work_search[sort_column]=" .. B_SORT_COLUMN_VALUES[sortCol + 1])
+	end
 
 	-- Include tags. Array params are only sent when at least one is set; the
 	-- "other tags" text field is always sent (empty when unset), like AO3.
@@ -1205,7 +1208,9 @@ local function applyBrowseFilters(data, baseUrl)
 		end
 	end
 	local incOther = data[FID_B_INC_OTHER_TAGS]
-	table.insert(params, "work_search[other_tag_names]=" .. (incOther and incOther ~= "" and urlEncode(incOther) or ""))
+	if not skipDefaults or (incOther and incOther ~= "") then
+		table.insert(params, "work_search[other_tag_names]=" .. (incOther and incOther ~= "" and urlEncode(incOther) or ""))
+	end
 
 	-- Exclude tags
 	for fid, ao3Id in pairs(B_EXC_RATING_IDS) do
@@ -1224,33 +1229,54 @@ local function applyBrowseFilters(data, baseUrl)
 		end
 	end
 	local excOther = data[FID_B_EXC_OTHER_TAGS]
-	table.insert(params, "work_search[excluded_tag_names]=" .. (excOther and excOther ~= "" and urlEncode(excOther) or ""))
+	if not skipDefaults or (excOther and excOther ~= "") then
+		table.insert(params, "work_search[excluded_tag_names]=" .. (excOther and excOther ~= "" and urlEncode(excOther) or ""))
+	end
 
 	-- More options
 	local crossover = data[FID_B_CROSSOVER] or 0
-	table.insert(params, "work_search[crossover]=" .. B_CROSSOVER_VALUES[crossover + 1])
+	if not skipDefaults or crossover > 0 then
+		table.insert(params, "work_search[crossover]=" .. B_CROSSOVER_VALUES[crossover + 1])
+	end
 
 	local complete = data[FID_B_COMPLETE]
-	table.insert(params, "work_search[complete]=" .. (complete and complete > 0 and COMPLETE_VALUES[complete + 1] or ""))
+	if not skipDefaults or (complete and complete > 0) then
+		table.insert(params, "work_search[complete]=" .. (complete and complete > 0 and COMPLETE_VALUES[complete + 1] or ""))
+	end
 
 	local wFrom = data[FID_B_WORDS_FROM]
-	table.insert(params, "work_search[words_from]=" .. (wFrom and wFrom ~= "" and tostring(validateNonNegInt(wFrom, "Word Count Min")) or ""))
+	if wFrom and wFrom ~= "" then
+		table.insert(params, "work_search[words_from]=" .. tostring(validateNonNegInt(wFrom, "Word Count Min")))
+	end
 
 	local wTo = data[FID_B_WORDS_TO]
-	table.insert(params, "work_search[words_to]=" .. (wTo and wTo ~= "" and tostring(validateNonNegInt(wTo, "Word Count Max")) or ""))
+	if wTo and wTo ~= "" then
+		table.insert(params, "work_search[words_to]=" .. tostring(validateNonNegInt(wTo, "Word Count Max")))
+	end
 
 	local dFrom = data[FID_B_DATE_FROM]
-	table.insert(params, "work_search[date_from]=" .. (dFrom and dFrom ~= "" and urlEncode(dFrom) or ""))
+	if dFrom and dFrom ~= "" then
+		table.insert(params, "work_search[date_from]=" .. urlEncode(dFrom))
+	end
 
 	local dTo = data[FID_B_DATE_TO]
-	table.insert(params, "work_search[date_to]=" .. (dTo and dTo ~= "" and urlEncode(dTo) or ""))
+	if dTo and dTo ~= "" then
+		table.insert(params, "work_search[date_to]=" .. urlEncode(dTo))
+	end
 
 	local query = data[FID_B_QUERY]
-	table.insert(params, "work_search[query]=" .. (query and query ~= "" and urlEncode(query) or ""))
+	if query and query ~= "" then
+		table.insert(params, "work_search[query]=" .. urlEncode(query))
+	end
 
 	local lang = data[FID_B_LANGUAGE] or 0
-	table.insert(params, "work_search[language_id]=" .. B_LANGUAGE_VALUES[lang + 1])
+	if not skipDefaults or lang > 0 then
+		table.insert(params, "work_search[language_id]=" .. B_LANGUAGE_VALUES[lang + 1])
+	end
 
+	if #params == 0 then
+		return baseUrl
+	end
 	return appendParams(baseUrl, params)
 end
 
@@ -1470,6 +1496,13 @@ local function searchByUrlSearch(data)
 	local page = data[PAGE]
 	local url = data[QUERY]:gsub('^%s*(.-)%s*$', '%1')
 
+	-- apply browse filters to works listings (only non-default values,
+	-- so existing query params in the URL are preserved)
+	local path = url:match("^(.-)[?]") or url
+	if shrinkURL(path):match("/works$") then
+		url = applyBrowseFilters(data, url, true)
+	end
+
 	local result = resolveUrl(url, page, data[FID_B_REVERSE])
 	if result ~= nil then
 		return result
@@ -1509,9 +1542,7 @@ local function searchByUrlItem()
 		isIncrementing = true,
 		func = infoFunc(searchByUrlHowInfo),
 		search = searchByUrlSearch,
-		searchFilters = {
-			SwitchFilter(FID_B_REVERSE, "Reverse pages"),
-		},
+		searchFilters = browseFilters(),
 		searchIsIncrementing = true,
 	}
 end
