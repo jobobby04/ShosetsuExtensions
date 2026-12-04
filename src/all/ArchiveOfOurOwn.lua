@@ -69,6 +69,7 @@ local FID_B_EXC_CAT_FF = 39
 local FID_B_EXC_CAT_MULTI = 40
 local FID_B_EXC_CAT_OTHER = 41
 local FID_B_EXC_OTHER_TAGS = 42
+local FID_B_REVERSE = 43
 
 -- Crossovers is a 3-way radio on the browse form (include / exclude / only)
 local B_CROSSOVER_CHOICES = { "Include crossovers", "Exclude crossovers", "Show only crossovers" }
@@ -1021,12 +1022,41 @@ local function fetchMediumFandoms(mediumSlug)
 	return fandoms
 end
 
+--- Reads the total page count from a listing's pagination (the highest page link).
+--- @param document Document
+--- @return integer
+local function getPageCount(document)
+	local pagination = document:selectFirst("ol.pagination")
+	if pagination == nil then
+		return 1
+	end
+	local maxPage = 1
+	local links = pagination:select("a[href*='page=']")
+	for i = 0, links:size() - 1 do
+		local page = links:get(i):attr("href"):match("page=(%d+)")
+		if page ~= nil then
+			local n = tonumber(page)
+			if n > maxPage then
+				maxPage = n
+			end
+		end
+	end
+	return maxPage
+end
+
 --- Fetches a paginated works listing and parses its story cards.
 --- @param url string @full works listing URL (no page param)
 --- @param page integer @1-based page
+--- @param reverse boolean|nil @browse from the last page backwards
 --- @return NovelInfo[]
-local function browseWorks(url, page)
+local function browseWorks(url, page, reverse)
 	local document = ClientGetDocument(addPage(removePage(url), page))
+	if reverse then
+		local actualPage = getPageCount(document) - page + 1
+		if actualPage ~= page then
+			document = ClientGetDocument(addPage(removePage(url), actualPage))
+		end
+	end
 	return parseListing(document)
 end
 
@@ -1034,14 +1064,25 @@ end
 --- to the bare tag page (which /works redirects to for tags without a /works suburl).
 --- @param tagSlug string
 --- @param page integer @1-based page
+--- @param reverse boolean|nil @browse from the last page backwards
 --- @return NovelInfo[]
-local function browseTagWorks(tagSlug, page)
-	local document = ClientGetDocument(addPage(removePage(expandURL("/tags/" .. tagSlug .. "/works")), page))
+local function browseTagWorks(tagSlug, page, reverse)
+	local worksUrl = expandURL("/tags/" .. tagSlug .. "/works")
+	local bareUrl = expandURL("/tags/" .. tagSlug)
+	local document = ClientGetDocument(addPage(removePage(worksUrl), page))
 	local works = document:select(".work > li")
-	if works:size() == 0 then
+	local bareTag = works:size() == 0
+	if bareTag then
 		-- the /works redirect drops the page param, so re-fetch the bare tag page
-		document = ClientGetDocument(addPage(removePage(expandURL("/tags/" .. tagSlug)), page))
+		document = ClientGetDocument(addPage(removePage(bareUrl), page))
 		works = document:select("ul.index.group > li.work.blurb")
+	end
+	if reverse then
+		local actualPage = getPageCount(document) - page + 1
+		if actualPage ~= page then
+			document = ClientGetDocument(addPage(removePage(bareTag and bareUrl or worksUrl), actualPage))
+			works = document:select(bareTag and "ul.index.group > li.work.blurb" or ".work > li")
+		end
 	end
 	return map(works, function(v)
 		return parseBrowseNovel(v)
@@ -1132,6 +1173,7 @@ local function browseFilters()
 			}),
 			TextFilter(FID_B_QUERY, "Search within results"),
 			DropdownFilter(FID_B_LANGUAGE, "Language", B_LANGUAGE_CHOICES),
+			SwitchFilter(FID_B_REVERSE, "Reverse pages"),
 		}),
 	}
 end
@@ -1371,7 +1413,7 @@ end
 --- @param url string
 --- @param page integer @1-based page
 --- @return NovelInfo[]|nil @nil when the input is not a recognizable URL
-local function resolveUrl(url, page)
+local function resolveUrl(url, page, reverse)
 	-- handler URL to a specific work
 	if page == 1 and shrinkURL(url):match("/works/%d+") then
 		local novelUrl = url:gsub("/chapters.*$", ""):gsub("/$", "")
@@ -1387,15 +1429,12 @@ local function resolveUrl(url, page)
 	-- handle author/pseud URLs: /users/X[/works] or /users/X/pseuds/Y[/works]
 	local worksUrl = authorWorksUrl(url)
 	if worksUrl ~= nil then
-		return browseWorks(expandURL(worksUrl), page)
+		return browseWorks(expandURL(worksUrl), page, reverse)
 	end
 
 	-- handle /works and /tags/.+/works listings
 	if shrinkURL(url):match("/works") then
-		local newUrl = addPage(removePage(url), page)
-		local document = ClientGetDocument(newUrl)
-
-		return parseListing(document)
+		return browseWorks(url, page, reverse)
 	end
 
 	-- handle bare tag URLs (/tags/<slug>)
@@ -1404,7 +1443,7 @@ local function resolveUrl(url, page)
 		tagSlug = url:match("^/tags/([^/]+)/?$")
 	end
 	if tagSlug ~= nil then
-		return browseTagWorks(tagSlug, page)
+		return browseTagWorks(tagSlug, page, reverse)
 	end
 
 	-- handle /series listings
@@ -1431,7 +1470,7 @@ local function searchByUrlSearch(data)
 	local page = data[PAGE]
 	local url = data[QUERY]:gsub('^%s*(.-)%s*$', '%1')
 
-	local result = resolveUrl(url, page)
+	local result = resolveUrl(url, page, data[FID_B_REVERSE])
 	if result ~= nil then
 		return result
 	end
@@ -1470,6 +1509,9 @@ local function searchByUrlItem()
 		isIncrementing = true,
 		func = infoFunc(searchByUrlHowInfo),
 		search = searchByUrlSearch,
+		searchFilters = {
+			SwitchFilter(FID_B_REVERSE, "Reverse pages"),
+		},
 		searchIsIncrementing = true,
 	}
 end
@@ -1481,11 +1523,11 @@ local function latestItem()
 		link = "latest",
 		isIncrementing = true,
 		func = function(data)
-			return browseWorks(expandURL("/works"), data[PAGE])
+			return browseWorks(expandURL("/works"), data[PAGE], data[FID_B_REVERSE])
 		end,
 		search = function(data)
 			local newUrl = applyBrowseFilters(data, expandURL("/works"))
-			return browseWorks(newUrl, data[PAGE])
+			return browseWorks(newUrl, data[PAGE], data[FID_B_REVERSE])
 		end,
 		searchFilters = browseFilters(),
 	}
@@ -1513,11 +1555,11 @@ local function fandomItem(mediumSlug, fandomSlug, count)
 		link = "fandom@" .. mediumSlug .. "@@" .. fandomSlug,
 		isIncrementing = true,
 		func = function(data)
-			return browseWorks(expandURL("/tags/" .. fandomSlug .. "/works"), data[PAGE])
+			return browseWorks(expandURL("/tags/" .. fandomSlug .. "/works"), data[PAGE], data[FID_B_REVERSE])
 		end,
 		search = function(data)
 			local newUrl = applyBrowseFilters(data, expandURL("/tags/" .. fandomSlug .. "/works"))
-			return browseWorks(newUrl, data[PAGE])
+			return browseWorks(newUrl, data[PAGE], data[FID_B_REVERSE])
 		end,
 		searchFilters = browseFilters(),
 	}
@@ -1638,11 +1680,11 @@ local function tagItem(tagSlug)
 		link = "tag@" .. tagSlug,
 		isIncrementing = true,
 		func = function(data)
-			return browseWorks(expandURL("/tags/" .. tagSlug .. "/works"), data[PAGE])
+			return browseWorks(expandURL("/tags/" .. tagSlug .. "/works"), data[PAGE], data[FID_B_REVERSE])
 		end,
 		search = function(data)
 			local newUrl = applyBrowseFilters(data, expandURL("/tags/" .. tagSlug .. "/works"))
-			return browseWorks(newUrl, data[PAGE])
+			return browseWorks(newUrl, data[PAGE], data[FID_B_REVERSE])
 		end,
 		searchFilters = browseFilters(),
 	}
