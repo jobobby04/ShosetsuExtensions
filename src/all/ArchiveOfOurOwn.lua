@@ -1,4 +1,4 @@
--- {"id":1308639966,"ver":"1.1.0","libVer":"1.1.0","author":"Jobobby04"}
+-- {"id":1308639966,"ver":"1.1.1","libVer":"1.1.0","author":"Jobobby04"}
 
 local baseURL = "https://archiveofourown.org"
 local settings = {}
@@ -644,7 +644,7 @@ local function searchByUrlHowInfo()
 	return NovelInfo {
 		title = "How to use Search by URL",
 		link = "how/searchByUrl",
-		description = "Paste any archiveofourown.org URL to add it.\n\nWork: https://archiveofourown.org/works/12345678\nSeries: https://archiveofourown.org/series/12345678\nWorks listing: https://archiveofourown.org/works\nAuthor: https://archiveofourown.org/users/someauthor\nAuthor pseud: https://archiveofourown.org/users/someauthor/pseuds/somepseud"
+		description = "Paste any archiveofourown.org URL to add it.\n\nWork: https://archiveofourown.org/works/12345678\nSeries: https://archiveofourown.org/series/12345678\nWorks listing: https://archiveofourown.org/works\nTag: https://archiveofourown.org/tags/sometag\nAuthor: https://archiveofourown.org/users/someauthor\nAuthor pseud: https://archiveofourown.org/users/someauthor/pseuds/somepseud"
 	}
 end
 
@@ -1030,6 +1030,24 @@ local function browseWorks(url, page)
 	return parseListing(document)
 end
 
+--- Resolves a bare tag URL (/tags/<slug>) to its works, assuming /works and falling back
+--- to the bare tag page (which /works redirects to for tags without a /works suburl).
+--- @param tagSlug string
+--- @param page integer @1-based page
+--- @return NovelInfo[]
+local function browseTagWorks(tagSlug, page)
+	local document = ClientGetDocument(addPage(removePage(expandURL("/tags/" .. tagSlug .. "/works")), page))
+	local works = document:select(".work > li")
+	if works:size() == 0 then
+		-- the /works redirect drops the page param, so re-fetch the bare tag page
+		document = ClientGetDocument(addPage(removePage(expandURL("/tags/" .. tagSlug)), page))
+		works = document:select("ul.index.group > li.work.blurb")
+	end
+	return map(works, function(v)
+		return parseBrowseNovel(v)
+	end)
+end
+
 --- Validates that a string is a non-negative integer, raises an error if not.
 --- @param value string
 --- @param fieldName string @display name for the error message
@@ -1378,6 +1396,15 @@ local function resolveUrl(url, page)
 		local document = ClientGetDocument(newUrl)
 
 		return parseListing(document)
+	end
+
+	-- handle bare tag URLs (/tags/<slug>)
+	local tagSlug = url:match("^https?://archiveofourown%.org/tags/([^/]+)/?$")
+	if tagSlug == nil then
+		tagSlug = url:match("^/tags/([^/]+)/?$")
+	end
+	if tagSlug ~= nil then
+		return browseTagWorks(tagSlug, page)
 	end
 
 	-- handle /series listings
