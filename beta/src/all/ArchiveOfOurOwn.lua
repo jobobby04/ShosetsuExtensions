@@ -1,4 +1,4 @@
--- {"id":1308639966,"ver":"1.1.1","libVer":"1.1.0","author":"Jobobby04"}
+-- {"id":1308639966,"ver":"1.1.2","libVer":"1.1.0","author":"Jobobby04"}
 
 local baseURL = "https://archiveofourown.org"
 local settings = {}
@@ -619,7 +619,11 @@ end
 
 local function readStatus(document)
 	local status = NovelStatus.COMPLETED
-	local statusElement = document:selectFirst(".stats dd.chapters"):text()
+	local statusElement = document:selectFirst(".stats dd.chapters")
+	if statusElement == nil then
+		return NovelStatus.UNKNOWN
+	end
+	statusElement = statusElement:text()
 	if statusElement:sub(-#"?") == "?" then
 		status = NovelStatus.PUBLISHING
 	else
@@ -832,11 +836,23 @@ local function parseBrowseNovel(element)
 	}
 end
 
+--- Skips mystery works (hidden challenge works: no title link, no stats).
+--- @param works Elements
+--- @return NovelInfo[]
+local function parseWorkBlurbs(works)
+	local novels = {}
+	for i = 0, works:size() - 1 do
+		local work = works:get(i)
+		if work:selectFirst("h4.heading > a:first-child") ~= nil then
+			table.insert(novels, parseBrowseNovel(work))
+		end
+	end
+	return novels
+end
+
 local function parseListing(document)
 	local works = document:select(".work > li")
-	return map(works, function(v)
-		return parseBrowseNovel(v)
-	end)
+	return parseWorkBlurbs(works)
 end
 
 local function urlEncode(str)
@@ -1084,9 +1100,7 @@ local function browseTagWorks(tagSlug, page, reverse)
 			works = document:select(bareTag and "ul.index.group > li.work.blurb" or ".work > li")
 		end
 	end
-	return map(works, function(v)
-		return parseBrowseNovel(v)
-	end)
+	return parseWorkBlurbs(works)
 end
 
 --- Validates that a string is a non-negative integer, raises an error if not.
